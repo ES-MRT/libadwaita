@@ -24,6 +24,12 @@
  * content, opaque, right below the bar (`bar_height`). With version 1 the
  * window is moved down and the bars push the content as usual.
  *
+ * Wallpaper tinting (version 3 of the global): the compositor sends the
+ * average colour of the wallpaper behind the window. The window sets it as
+ * the CSS variable `--malaysia-behind`, which the Malaysia portal's live
+ * stylesheet turns into the tinted backgrounds, as BarrierKit windows do. A
+ * new colour fades in over BEHIND_FADE_US, unless animations are off.
+ *
  * Without the global, or with ADW_DISABLE_FOCUS_MODE set, nothing changes.
  *
  * Which toolbar views: every `AdwToolbarView` rooted in the window, in the
@@ -50,8 +56,10 @@
 
 #include "adw-focus-mode-private.h"
 
+#include <math.h>
 #include <string.h>
 
+#include "adw-animation-util.h"
 #include "adw-dialog.h"
 #include "adw-toolbar-view-private.h"
 
@@ -63,6 +71,7 @@
 
 #define WINDOW_KEY "adw-focus-mode-window"
 #define DISPLAY_KEY "adw-focus-mode-display"
+#define BEHIND_FADE_US (220 * G_TIME_SPAN_MILLISECOND)
 
 typedef struct {
   AdwToolbarView *view;
@@ -92,6 +101,15 @@ typedef struct {
 #ifdef HAVE_LIMITLESS_FOCUS
   DisplayState *display;
   struct limitless_focus_surface_v1 *notice;
+
+  /* The wallpaper behind the window: shown now, fading from and to */
+  GtkCssProvider *behind;
+  gboolean has_behind;
+  float behind_now[3];
+  float behind_from[3];
+  float behind_to[3];
+  gint64 fade_start;
+  guint fade_id;
 #endif
 } WindowState;
 
@@ -247,6 +265,102 @@ notify_reveal_top_bars_cb (AdwToolbarView *view,
 
 #ifdef HAVE_LIMITLESS_FOCUS
 
+static void
+show_behind (WindowState *state)
+{
+  char *css;
+
+  if (!state->behind) {
+    state->behind = gtk_css_provider_new ();
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    gtk_style_context_add_provider (gtk_widget_get_style_context (GTK_WIDGET (state->window)),
+                                    GTK_STYLE_PROVIDER (state->behind),
+                                    GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+G_GNUC_END_IGNORE_DEPRECATIONS
+  }
+
+  /* Only the window's own node: the variable reaches its children by
+   * inheritance */
+  css = g_strdup_printf ("* { --malaysia-behind: rgb(%d, %d, %d); }",
+                         (int) roundf (state->behind_now[0] * 255),
+                         (int) roundf (state->behind_now[1] * 255),
+                         (int) roundf (state->behind_now[2] * 255));
+  gtk_css_provider_load_from_string (state->behind, css);
+  g_free (css);
+}
+
+static gboolean
+fade_behind_cb (GtkWidget     *widget,
+                GdkFrameClock *clock,
+                gpointer       data)
+{
+  WindowState *state = data;
+  float t = (float) (gdk_frame_clock_get_frame_time (clock) - state->fade_start) /
+            BEHIND_FADE_US;
+  float eased;
+  int i;
+
+  t = CLAMP (t, 0, 1);
+  eased = t * t * (3 - 2 * t);
+
+  for (i = 0; i < 3; i++)
+    state->behind_now[i] = state->behind_from[i] +
+                           (state->behind_to[i] - state->behind_from[i]) * eased;
+
+  show_behind (state);
+
+  if (t < 1)
+    return G_SOURCE_CONTINUE;
+
+  state->fade_id = 0;
+  return G_SOURCE_REMOVE;
+}
+
+static void
+set_behind (WindowState *state,
+            uint32_t     rgb)
+{
+  GtkWidget *widget = GTK_WIDGET (state->window);
+
+  state->behind_to[0] = ((rgb >> 16) & 0xff) / 255.f;
+  state->behind_to[1] = ((rgb >> 8) & 0xff) / 255.f;
+  state->behind_to[2] = (rgb & 0xff) / 255.f;
+
+  if (!state->has_behind || !adw_get_enable_animations (widget) ||
+      !gtk_widget_get_mapped (widget)) {
+    if (state->fade_id)
+      gtk_widget_remove_tick_callback (widget, state->fade_id);
+    state->fade_id = 0;
+    state->has_behind = TRUE;
+    memcpy (state->behind_now, state->behind_to, sizeof state->behind_now);
+    show_behind (state);
+    return;
+  }
+
+  memcpy (state->behind_from, state->behind_now, sizeof state->behind_from);
+  state->fade_start = gdk_frame_clock_get_frame_time (gtk_widget_get_frame_clock (widget));
+
+  if (!state->fade_id)
+    state->fade_id = gtk_widget_add_tick_callback (widget, fade_behind_cb, state, NULL);
+}
+
+static void
+clear_behind (WindowState *state)
+{
+  if (state->fade_id)
+    gtk_widget_remove_tick_callback (GTK_WIDGET (state->window), state->fade_id);
+  state->fade_id = 0;
+  state->has_behind = FALSE;
+
+  if (state->behind) {
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    gtk_style_context_remove_provider (gtk_widget_get_style_context (GTK_WIDGET (state->window)),
+                                       GTK_STYLE_PROVIDER (state->behind));
+G_GNUC_END_IGNORE_DEPRECATIONS
+    g_clear_object (&state->behind);
+  }
+}
+
 struct _DisplayState {
   struct wl_registry *registry;
   struct limitless_focus_manager_v1 *manager;
@@ -279,9 +393,18 @@ notice_bar_height_cb (void                             *data,
   state->overlay_offset = (int) MIN (height, G_MAXINT);
 }
 
+static void
+notice_wallpaper_cb (void                             *data,
+                     struct limitless_focus_surface_v1 *notice,
+                     uint32_t                          rgb)
+{
+  set_behind (data, rgb);
+}
+
 static const struct limitless_focus_surface_v1_listener notice_listener = {
   notice_bar_cb,
   notice_bar_height_cb,
+  notice_wallpaper_cb,
 };
 
 static void
@@ -329,6 +452,7 @@ detach_notice (WindowState *state,
                gboolean     restore)
 {
   g_clear_pointer (&state->notice, limitless_focus_surface_v1_destroy);
+  clear_behind (state);
 
   state->active = FALSE;
   state->bar_revealed = FALSE;
@@ -354,7 +478,7 @@ registry_global_cb (void               *data,
 
   display->manager =
     wl_registry_bind (registry, name, &limitless_focus_manager_v1_interface,
-                      MIN (version, 2));
+                      MIN (version, 3));
   display->manager_name = name;
 
   for (l = display->windows; l; l = l->next)

@@ -1,13 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!--
-  Copied verbatim (below this comment) from MalaysiaDreams' barrierkit:
-  https://github.com/HBlanqueto/barrierkit, file
-  crates/limitless/protocols/limitless-focus-v1.xml, revision 3841a09.
-  It is MIT-licensed (notice in <copyright>); keep both copies in step.
--->
 <protocol name="limitless_focus_v1">
   <copyright>
-    Copyright © 2026 MalaysiaDreams contributors
+    Copyright © 2026 Malaysia contributors
 
     Permission is hereby granted, free of charge, to any person obtaining a
     copy of this software and associated documentation files (the "Software"),
@@ -29,9 +23,9 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="limitless_focus_manager_v1" version="2">
+  <interface name="limitless_focus_manager_v1" version="7">
     <description summary="focus mode notices for applications">
-      MalaysiaDreams focus mode (ADR 0051): a maximized window gets a space of
+      Malaysia focus mode (ADR 0051): a maximized window gets a space of
       its own and the xdg fullscreen state. In that space, the pointer at the
       top edge brings the bar down over the window.
 
@@ -43,7 +37,21 @@
       client-decorated window down by the bar's height while the bar is down,
       so its own titlebar stays visible under it. With set_overlay (version
       2) the window stays put and the client draws its titlebar over its
-      content, below the bar (MalaysiaDreams ADR 0054).
+      content, below the bar (Malaysia ADR 0054).
+
+      From version 3 every object also reports the colour of the wallpaper
+      behind its toplevel, so the client can tint its window background as
+      macOS does (Malaysia ADR 0065).
+
+      From version 4 every object also reports the desktop its toplevel is
+      on, so an app such as System Settings can act on that desktop alone.
+
+      From version 5 an object for a popup whose glass the compositor draws
+      reports how light that glass is, so a menu can take dark or light ink
+      as macOS does.
+      From version 6 the compositor's own shell learns the global menu of
+      the focused window, so its menu bar can show it. From version 7 it
+      also learns the GTK menus and the process of that window.
     </description>
 
     <request name="destroy" type="destructor">
@@ -53,17 +61,17 @@
     </request>
 
     <request name="get_focus_surface">
-      <description summary="follow focus mode for a toplevel surface">
-        Creates an object that reports focus-mode notices for the toplevel
-        whose wl_surface is given.
+      <description summary="follow focus mode for a toplevel or popup surface">
+        Creates an object that reports the notices that concern the toplevel
+        or popup whose wl_surface is given. The others are never sent.
       </description>
       <arg name="id" type="new_id" interface="limitless_focus_surface_v1"/>
       <arg name="surface" type="object" interface="wl_surface"/>
     </request>
   </interface>
 
-  <interface name="limitless_focus_surface_v1" version="2">
-    <description summary="focus mode notices for one toplevel"/>
+  <interface name="limitless_focus_surface_v1" version="7">
+    <description summary="focus mode notices for one toplevel or popup"/>
 
     <request name="destroy" type="destructor">
       <description summary="stop the notices"/>
@@ -80,6 +88,11 @@
 
         After set_overlay the window is not moved: the client draws its
         titlebar from the bar_height sent just before bar(1).
+
+        The compositor's own shell, which gets the menu event, also gets bar
+        on the focus surface of its menu bar: 1 while the current Desktop is
+        a full screen Space, where the menu bar comes down over the window,
+        and 0 when it leaves it.
       </description>
       <arg name="revealed" type="uint"/>
     </event>
@@ -101,6 +114,71 @@
         of the window. The titlebar goes right below it.
       </description>
       <arg name="height" type="uint"/>
+    </event>
+
+    <event name="wallpaper" since="3">
+      <description summary="the colour of the wallpaper behind the window">
+        The average colour of the part of the wallpaper behind the toplevel,
+        as 0xRRGGBB in sRGB. Sent once the toplevel is mapped and again
+        whenever that colour changes: the window moved or was resized, or the
+        wallpaper changed. It is not sent while no wallpaper is known.
+      </description>
+      <arg name="rgb" type="uint"/>
+    </event>
+
+    <event name="desktop" since="4">
+      <description summary="the desktop the window is on">
+        The number of the desktop the toplevel is on, counted from 1, or 0
+        while it is in a focus space. Sent once the toplevel is mapped and
+        again whenever it moves to another desktop.
+      </description>
+      <arg name="desktop" type="uint"/>
+    </event>
+
+    <event name="glass" since="5">
+      <description summary="how light the glass of the popup is">
+        The luma of the glass the compositor draws under the popup, as the
+        sum of the sRGB channels weighted 0.2126, 0.7152 and 0.0722, in
+        thousandths: 0 is black and 1000 is white. It follows what lies
+        behind the popup, not the colour scheme or the wallpaper. Sent once
+        the popup has glass and again whenever the ink that suits the glass
+        changes. A popup without glass never receives it.
+      </description>
+      <arg name="luma" type="uint"/>
+    </event>
+    <event name="menu" since="6">
+      <description summary="the global menu of the focused window">
+        Sent only to a trusted client (the compositor's own shell) when the toplevel that holds the keyboard focus changes, or when that toplevel's menu address changes, and once right after the object is created. service and path are the D-Bus well-known or unique bus name and object path that the focused toplevel gave with org_kde_kwin_appmenu.set_address; the client reads the menu from there with com.canonical.dbusmenu. Both are empty strings when no toplevel has the focus, or when the focused toplevel set no address. The compositor sends no event when neither value has changed since the last one it sent.
+      </description>
+      <arg name="service" type="string" summary="D-Bus bus name, empty for none"/>
+      <arg name="path" type="string" summary="D-Bus object path, empty for none"/>
+    </event>
+
+    <event name="gtk_menus" since="7">
+      <description summary="the GTK menus of the focused window">
+        Sent only to the client that gets the menu event, right before every
+        menu event: the addresses the focused toplevel gave with
+        gtk_surface1.set_dbus_properties, where its org.gtk.Menus and
+        org.gtk.Actions are exported. All are empty strings when the focused
+        toplevel set none. The client applies them with the menu event that
+        follows.
+      </description>
+      <arg name="bus_name" type="string" summary="unique D-Bus name"/>
+      <arg name="app_menu_path" type="string" summary="org.gtk.Menus of the application menu"/>
+      <arg name="menubar_path" type="string" summary="org.gtk.Menus of the menu bar"/>
+      <arg name="window_path" type="string" summary="org.gtk.Actions of the win. group"/>
+      <arg name="application_path" type="string" summary="org.gtk.Actions of the app. group"/>
+    </event>
+
+    <event name="pid" since="7">
+      <description summary="the process of the focused window">
+        Sent only to the client that gets the menu event, right before every
+        menu event: the process id of the client that owns the focused
+        toplevel, or 0 when none has the focus or it is not known. The client
+        applies it with the menu event that follows, to find a menu that the
+        process registered with com.canonical.AppMenu.Registrar.
+      </description>
+      <arg name="pid" type="uint"/>
     </event>
   </interface>
 </protocol>
