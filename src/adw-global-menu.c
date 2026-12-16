@@ -87,7 +87,8 @@ find_primary (GtkWidget      *widget,
   if (GTK_IS_MENU_BUTTON (widget)) {
     GtkMenuButton *button = GTK_MENU_BUTTON (widget);
 
-    if (gtk_menu_button_get_primary (button) &&
+    if ((gtk_menu_button_get_primary (button) ||
+         !g_strcmp0 (gtk_menu_button_get_icon_name (button), "open-menu-symbolic")) &&
         gtk_menu_button_get_menu_model (button)) {
       if (gtk_widget_get_mapped (widget))
         return button;
