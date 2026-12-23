@@ -429,6 +429,7 @@ adw_toolbar_view_size_allocate (GtkWidget *widget,
   if (self->focus_overlay >= 0) {
     top_extent = self->focus_shown ? self->focus_overlay + top_height : 0;
     top_offset = (int) round (self->focus_progress * (self->focus_overlay + top_height)) - top_height;
+    adw_focus_mode_place_bar (self, top_offset);
   }
 
   if (self->top_bar_height != top_extent) {

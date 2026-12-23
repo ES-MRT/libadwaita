@@ -289,8 +289,14 @@ test_overlay_app_takes_over (Fixture       *fixture,
   g_assert_cmpint (adw_toolbar_view_get_focus_overlay (fixture->view), ==, 28);
   g_assert_cmpint (adw_toolbar_view_get_top_bar_height (fixture->view), ==, 0);
 
+  /* Still on their way up when the app hides them too */
   adw_toolbar_view_set_reveal_top_bars (fixture->view, FALSE);
+  g_assert_cmpint (adw_toolbar_view_get_focus_overlay (fixture->view), ==, 28);
+  g_assert_cmpint (adw_toolbar_view_get_top_bar_height (fixture->view), ==, 0);
+
+  adw_toolbar_view_set_reveal_top_bars (fixture->view, TRUE);
   g_assert_cmpint (adw_toolbar_view_get_focus_overlay (fixture->view), ==, -1);
+  adw_toolbar_view_set_reveal_top_bars (fixture->view, FALSE);
 
   set_state (fixture, TRUE, FALSE, FALSE);
   g_assert_false (revealed (fixture->view));

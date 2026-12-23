@@ -24,6 +24,10 @@
  * content, opaque, right below the bar (`bar_height`). With version 1 the
  * window is moved down and the bars push the content as usual.
  *
+ * With version 8 every frame that moves the overlaid top bars says where they
+ * are (`set_bar_top`), and the compositor keeps its bar right above them, so
+ * both move as one piece.
+ *
  * Wallpaper tinting (version 3 of the global): the compositor sends the
  * average colour of the wallpaper behind the window. The window sets it as
  * the CSS variable `--malaysia-behind`, which the Malaysia portal's live
@@ -161,17 +165,32 @@ set_reveal (WindowState    *state,
   state->applying = applying;
 }
 
+#ifdef HAVE_LIMITLESS_FOCUS
+static void
+send_bar_top (WindowState *state,
+              int          top)
+{
+  if (state->notice &&
+      limitless_focus_surface_v1_get_version (state->notice) >=
+      LIMITLESS_FOCUS_SURFACE_V1_SET_BAR_TOP_SINCE_VERSION)
+    limitless_focus_surface_v1_set_bar_top (state->notice, top);
+}
+#endif
+
 static void
 place_app_bars (WindowState *state,
                 ViewRecord  *record)
 {
   gboolean reveal = adw_toolbar_view_get_reveal_top_bars (record->view);
+  /* The app hid them as the bar goes: they leave with it */
+  gboolean leaving = !reveal &&
+                     adw_toolbar_view_get_focus_overlay (record->view) >= 0;
 
   if (state->bar_revealed || !reveal)
     record->held = FALSE;
 
   adw_toolbar_view_set_focus_overlay (record->view,
-                                      state->bar_revealed || record->held ?
+                                      state->bar_revealed || record->held || leaving ?
                                         state->overlay_offset : -1,
                                       state->bar_revealed && reveal);
 }
@@ -238,6 +257,10 @@ apply (WindowState *state)
 
       if (!adw_toolbar_view_get_reveal_top_bars (record->view)) {
         record->app_owned = TRUE;
+#ifdef HAVE_LIMITLESS_FOCUS
+        /* These have no place of ours yet, and the bar waits for one */
+        send_bar_top (state, 0);
+#endif
         place_app_bars (state, record);
         continue;
       }
@@ -452,10 +475,19 @@ notice_wallpaper_cb (void                             *data,
   set_behind (data, rgb);
 }
 
+static void
+notice_uint_cb (void                             *data,
+                struct limitless_focus_surface_v1 *notice,
+                uint32_t                          value)
+{
+}
+
 static const struct limitless_focus_surface_v1_listener notice_listener = {
-  notice_bar_cb,
-  notice_bar_height_cb,
-  notice_wallpaper_cb,
+  .bar = notice_bar_cb,
+  .bar_height = notice_bar_height_cb,
+  .wallpaper = notice_wallpaper_cb,
+  .desktop = notice_uint_cb,
+  .glass = notice_uint_cb,
 };
 
 static void
@@ -529,7 +561,7 @@ registry_global_cb (void               *data,
 
   display->manager =
     wl_registry_bind (registry, name, &limitless_focus_manager_v1_interface,
-                      MIN (version, 3));
+                      MIN (version, LIMITLESS_FOCUS_SURFACE_V1_SET_BAR_TOP_SINCE_VERSION));
   display->manager_name = name;
 
   for (l = display->windows; l; l = l->next)
@@ -776,6 +808,23 @@ adw_focus_mode_remove_view (AdwToolbarView *view)
   release_view (state, record);
   g_clear_signal_handler (&record->notify_id, view);
   g_ptr_array_remove_index (state->views, index);
+}
+
+/*
+ * Called when the overlaid top bars of @view get the place @top, in the
+ * coordinates of the window's surface: the next commit draws them there.
+ */
+void
+adw_focus_mode_place_bar (AdwToolbarView *view,
+                          int             top)
+{
+#ifdef HAVE_LIMITLESS_FOCUS
+  GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (view));
+  WindowState *state = root ? g_object_get_data (G_OBJECT (root), WINDOW_KEY) : NULL;
+
+  if (state)
+    send_bar_top (state, top);
+#endif
 }
 
 void

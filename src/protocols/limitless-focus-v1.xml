@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="limitless_focus_manager_v1" version="7">
+  <interface name="limitless_focus_manager_v1" version="8">
     <description summary="focus mode notices for applications">
       Malaysia focus mode (ADR 0051): a maximized window gets a space of
       its own and the xdg fullscreen state. In that space, the pointer at the
@@ -52,6 +52,9 @@
       From version 6 the compositor's own shell learns the global menu of
       the focused window, so its menu bar can show it. From version 7 it
       also learns the GTK menus and the process of that window.
+
+      From version 8 a client that called set_overlay reports where its
+      titlebar is, so the bar and the titlebar move as one piece.
     </description>
 
     <request name="destroy" type="destructor">
@@ -70,7 +73,7 @@
     </request>
   </interface>
 
-  <interface name="limitless_focus_surface_v1" version="7">
+  <interface name="limitless_focus_surface_v1" version="8">
     <description summary="focus mode notices for one toplevel or popup"/>
 
     <request name="destroy" type="destructor">
@@ -105,6 +108,19 @@
         bar. It applies from the next time the bar comes down and lasts for
         the object's lifetime.
       </description>
+    </request>
+
+    <request name="set_bar_top" since="8">
+      <description summary="where the top of the titlebar is">
+        The y of the top edge of the client's titlebar, in surface-local
+        logical pixels, as the next wl_surface.commit draws it: bar_height
+        while the titlebar is fully down, 0 or less while no part of the bar
+        shows above it. It is double-buffered with the surface. The
+        compositor keeps the lower edge of its bar there while the titlebar
+        comes down or goes up. A client sends it once when it enters focus
+        mode and again for every frame that moves its titlebar.
+      </description>
+      <arg name="top" type="int"/>
     </request>
 
     <event name="bar_height" since="2">
