@@ -12,6 +12,7 @@
 
 #include "adw-bin.h"
 #include "adw-dialog-private.h"
+#include "adw-focus-mode-private.h"
 #include "adw-gtkbuilder-utils-private.h"
 #include "adw-widget-utils-private.h"
 
@@ -30,6 +31,10 @@ struct _AdwDialogHost
   GtkWidget *last_focus;
 
   GtkWidget *proxy;
+
+  /* Malaysia: the window controls again, above the dimming of a dialog */
+  GtkWidget *controls;
+  GtkWidget *covered_controls;
 };
 
 static void adw_dialog_host_buildable_init (GtkBuildableIface *iface);
@@ -196,6 +201,125 @@ adw_dialog_model_new (AdwDialogHost *host)
   return G_LIST_MODEL (model);
 }
 
+static GtkWidget *
+find_window_controls (GtkWidget *widget)
+{
+  GtkWidget *child;
+
+  if (!gtk_widget_get_mapped (widget))
+    return NULL;
+
+  if (GTK_IS_WINDOW_CONTROLS (widget))
+    return gtk_window_controls_get_empty (GTK_WINDOW_CONTROLS (widget)) ? NULL : widget;
+
+  for (child = gtk_widget_get_first_child (widget);
+       child;
+       child = gtk_widget_get_next_sibling (child)) {
+    GtkWidget *found = find_window_controls (child);
+
+    if (found)
+      return found;
+  }
+
+  return NULL;
+}
+
+/*
+ * As on macOS, a dialog blocks only the close button of its window: the others
+ * stay lit and work. The dimming covers the header bar, so the controls are
+ * drawn once more above it. Only in Malaysia, elsewhere nothing changes.
+ */
+static void
+show_controls (AdwDialogHost *self)
+{
+  GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (self));
+  GtkWidget *covered;
+
+  if (self->controls || !adw_focus_mode_is_active (GTK_WINDOW (root)))
+    return;
+
+  covered = find_window_controls (self->bin);
+  if (!covered)
+    return;
+
+  g_set_weak_pointer (&self->covered_controls, covered);
+
+  self->controls = gtk_window_controls_new (gtk_window_controls_get_side (GTK_WINDOW_CONTROLS (covered)));
+  g_object_bind_property (covered, "decoration-layout",
+                          self->controls, "decoration-layout",
+                          G_BINDING_SYNC_CREATE);
+  gtk_widget_set_parent (self->controls, GTK_WIDGET (self));
+}
+
+static void
+hide_controls (AdwDialogHost *self)
+{
+  g_clear_pointer (&self->controls, gtk_widget_unparent);
+  g_clear_weak_pointer (&self->covered_controls);
+}
+
+static gboolean
+covered_by_dialog (AdwDialogHost         *self,
+                   const graphene_rect_t *bounds)
+{
+  int i;
+
+  for (i = 0; i < self->dialogs->len; i++) {
+    GtkWidget *child = adw_dialog_get_child (g_ptr_array_index (self->dialogs, i));
+    graphene_rect_t dialog;
+
+    if (child &&
+        gtk_widget_compute_bounds (child, GTK_WIDGET (self), &dialog) &&
+        graphene_rect_intersection (&dialog, bounds, NULL))
+      return TRUE;
+  }
+
+  return FALSE;
+}
+
+static void
+allocate_controls (AdwDialogHost *self)
+{
+  GtkAllocation allocation = { 0, };
+  graphene_rect_t covered, bounds;
+  gboolean visible;
+
+  visible = self->covered_controls &&
+            gtk_widget_compute_bounds (self->covered_controls, GTK_WIDGET (self), &covered) &&
+            !covered_by_dialog (self, &covered);
+
+  gtk_widget_set_child_visible (self->controls, visible);
+
+  if (!visible)
+    return;
+
+  gtk_widget_measure (self->controls, GTK_ORIENTATION_HORIZONTAL, -1,
+                      NULL, &allocation.width, NULL, NULL);
+  gtk_widget_measure (self->controls, GTK_ORIENTATION_VERTICAL, -1,
+                      NULL, &allocation.height, NULL, NULL);
+  allocation.height = MAX (allocation.height, (int) covered.size.height);
+
+  gtk_widget_size_allocate (self->controls, &allocation, -1);
+
+  if (!gtk_widget_compute_bounds (self->controls, GTK_WIDGET (self), &bounds))
+    return;
+
+  allocation.x = roundf (covered.origin.x - bounds.origin.x);
+  allocation.y = roundf (covered.origin.y - bounds.origin.y);
+  gtk_widget_size_allocate (self->controls, &allocation, -1);
+}
+
+static void
+close_window_cb (GtkWidget  *widget,
+                 const char *action_name,
+                 GVariant   *parameter)
+{
+  GtkRoot *root = gtk_widget_get_root (widget);
+
+  if (GTK_IS_WINDOW (root) && !adw_focus_mode_close_window (GTK_WINDOW (root)))
+    gtk_window_close (GTK_WINDOW (root));
+}
+
 static gboolean
 close_request_cb (AdwDialogHost *self)
 {
@@ -232,6 +356,7 @@ dialog_closing_cb (AdwDialog     *dialog,
   if (self->dialogs->len == 0) {
     gtk_widget_set_can_focus (self->bin, TRUE);
     gtk_widget_set_can_target (self->bin, TRUE);
+    gtk_widget_action_set_enabled (GTK_WIDGET (self), "window.close", TRUE);
 
     if (root && self->last_focus)
       gtk_window_set_focus (GTK_WINDOW (root), self->last_focus);
@@ -261,6 +386,9 @@ dialog_remove_cb (AdwDialog     *dialog,
     g_ptr_array_add (self->dialogs_closed_during_unmap, dialog);
   else
     gtk_widget_unparent (GTK_WIDGET (dialog));
+
+  if (self->dialogs->len == 0)
+    hide_controls (self);
 }
 
 static void
@@ -343,6 +471,7 @@ adw_dialog_host_size_allocate (GtkWidget *widget,
                                int        height,
                                int        baseline)
 {
+  AdwDialogHost *self = ADW_DIALOG_HOST (widget);
   GtkWidget *child;
 
   for (child = gtk_widget_get_first_child (widget);
@@ -350,9 +479,15 @@ adw_dialog_host_size_allocate (GtkWidget *widget,
        child = gtk_widget_get_next_sibling (child)) {
     GtkAllocation child_allocation = { 0, 0, width, height };
 
+    if (child == self->controls)
+      continue;
+
     adw_ensure_child_allocation_size (child, &child_allocation);
     gtk_widget_size_allocate (child, &child_allocation, -1);
   }
+
+  if (self->controls)
+    allocate_controls (self);
 }
 
 static void
@@ -382,6 +517,7 @@ adw_dialog_host_dispose (GObject *object)
   g_clear_pointer (&self->dialogs, g_ptr_array_unref);
   g_clear_pointer (&self->dialogs_closed_during_unmap, g_ptr_array_unref);
 
+  hide_controls (self);
   g_clear_pointer (&self->bin, gtk_widget_unparent);
 
   G_OBJECT_CLASS (adw_dialog_host_parent_class)->dispose (object);
@@ -472,6 +608,8 @@ adw_dialog_host_class_init (AdwDialogHostClass *klass)
                          G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 
   g_object_class_install_properties (object_class, LAST_PROP, props);
+
+  gtk_widget_class_install_action (widget_class, "window.close", NULL, close_window_cb);
 
   gtk_widget_class_set_css_name (widget_class, "dialog-host");
 }
@@ -609,6 +747,8 @@ adw_dialog_host_present_dialog (AdwDialogHost *self,
 
     gtk_widget_set_can_focus (self->bin, FALSE);
     gtk_widget_set_can_target (self->bin, FALSE);
+    gtk_widget_action_set_enabled (GTK_WIDGET (self), "window.close", FALSE);
+    show_controls (self);
     gtk_window_set_focus (GTK_WINDOW (root), NULL);
   } else {
     AdwDialog *last_dialog = adw_dialog_host_get_visible_dialog (self);
@@ -626,6 +766,9 @@ adw_dialog_host_present_dialog (AdwDialogHost *self,
   }
 
   g_ptr_array_add (self->dialogs, dialog);
+
+  if (self->controls)
+    gtk_widget_insert_before (self->controls, GTK_WIDGET (self), NULL);
 
   if (self->dialogs_model) {
     g_list_model_items_changed (self->dialogs_model, self->dialogs->len - 1, 0, 1);

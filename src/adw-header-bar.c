@@ -31,7 +31,6 @@
 #include "adw-dialog-host-private.h"
 #include "adw-enums.h"
 #include "adw-floating-sheet-private.h"
-#include "adw-focus-mode-private.h"
 #include "adw-gtkbuilder-utils-private.h"
 #include "adw-navigation-split-view.h"
 #include "adw-navigation-view.h"
@@ -901,17 +900,6 @@ adw_header_bar_set_property (GObject      *object,
 }
 
 static void
-close_window_cb (GtkWidget  *widget,
-                 const char *action_name,
-                 GVariant   *parameter)
-{
-  GtkRoot *root = gtk_widget_get_root (widget);
-
-  if (GTK_IS_WINDOW (root) && !adw_focus_mode_close_window (GTK_WINDOW (root)))
-    gtk_window_close (GTK_WINDOW (root));
-}
-
-static void
 adw_header_bar_class_init (AdwHeaderBarClass *class)
 {
   GObjectClass *object_class = G_OBJECT_CLASS (class);
@@ -925,8 +913,6 @@ adw_header_bar_class_init (AdwHeaderBarClass *class)
   widget_class->root = adw_header_bar_root;
   widget_class->unroot = adw_header_bar_unroot;
   widget_class->compute_expand = adw_widget_compute_expand_horizontal_only;
-
-  gtk_widget_class_install_action (widget_class, "window.close", NULL, close_window_cb);
 
   /**
    * AdwHeaderBar:title-widget:

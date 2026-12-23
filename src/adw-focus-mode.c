@@ -849,6 +849,17 @@ adw_focus_mode_close_window (GtkWindow *window)
   return FALSE;
 }
 
+/*
+ * Whether the compositor of @window is Malaysia, which offers the global.
+ */
+gboolean
+adw_focus_mode_is_active (GtkWindow *window)
+{
+  WindowState *state = g_object_get_data (G_OBJECT (window), WINDOW_KEY);
+
+  return state && state->active;
+}
+
 void
 adw_focus_mode_set_state_for_testing (GtkWindow *window,
                                       gboolean   active,

@@ -303,6 +303,65 @@ test_overlay_app_takes_over (Fixture       *fixture,
   g_assert_cmpint (adw_toolbar_view_get_focus_overlay (fixture->view), ==, -1);
 }
 
+static GtkWidget *
+last_controls (GtkWidget *widget)
+{
+  GtkWidget *child;
+
+  if (GTK_IS_WINDOW_CONTROLS (widget))
+    return widget;
+
+  for (child = gtk_widget_get_last_child (widget);
+       child;
+       child = gtk_widget_get_prev_sibling (child)) {
+    GtkWidget *found = last_controls (child);
+
+    if (found)
+      return found;
+  }
+
+  return NULL;
+}
+
+/* A dialog blocks the close button alone: the controls are shown again above
+ * its dimming, and only when the compositor offers the global */
+static void
+test_dialog_controls (gconstpointer data)
+{
+  gboolean active = GPOINTER_TO_INT (data);
+  GtkWidget *window = adw_window_new ();
+  AdwToolbarView *view = toolbar_view_new (TRUE);
+  AdwDialog *dialog = adw_dialog_new ();
+  GtkWidget *covered, *controls, *button;
+
+  gtk_window_set_default_size (GTK_WINDOW (window), 900, 700);
+  adw_dialog_set_content_width (dialog, 200);
+  adw_dialog_set_content_height (dialog, 200);
+  adw_dialog_set_child (dialog, gtk_label_new ("Dialog"));
+  adw_window_set_content (ADW_WINDOW (window), GTK_WIDGET (view));
+  gtk_window_present (GTK_WINDOW (window));
+  while (!gtk_widget_get_mapped (GTK_WIDGET (view)))
+    g_main_context_iteration (NULL, TRUE);
+
+  adw_focus_mode_set_state_for_testing (GTK_WINDOW (window), active, FALSE, FALSE);
+  covered = last_controls (window);
+  adw_dialog_present (dialog, GTK_WIDGET (view));
+  controls = last_controls (window);
+
+  if (active) {
+    g_assert_true (controls != covered);
+
+    for (button = gtk_widget_get_first_child (controls);
+         button;
+         button = gtk_widget_get_next_sibling (button))
+      g_assert_true (gtk_widget_is_sensitive (button) != gtk_widget_has_css_class (button, "close"));
+  } else {
+    g_assert_true (controls == covered);
+  }
+
+  gtk_window_destroy (GTK_WINDOW (window));
+}
+
 /* ADW_DISABLE_FOCUS_MODE: views are never followed */
 static void
 test_disabled (void)
@@ -351,6 +410,8 @@ main (int   argc,
 #undef ADD
 
   g_test_add_func ("/Adwaita/FocusMode/disabled", test_disabled);
+  g_test_add_data_func ("/Adwaita/FocusMode/dialog_controls", GINT_TO_POINTER (TRUE), test_dialog_controls);
+  g_test_add_data_func ("/Adwaita/FocusMode/dialog_controls_elsewhere", GINT_TO_POINTER (FALSE), test_dialog_controls);
 
   return g_test_run ();
 }
