@@ -45,8 +45,12 @@
  *   already. A view whose top bars are already hidden then belongs to the
  *   app until fullscreen ends.
  * - If `reveal-top-bars` changes on a taken view and the change isn't ours,
- *   the app took it over: it is no longer touched, nor restored when
- *   fullscreen ends.
+ *   the app took it over: we no longer show or hide its bars, nor restore
+ *   them when fullscreen ends.
+ * - With the overlay, the top bars the app shows still come and go together
+ *   with the bar, right below it: the window doesn't move, so they would be
+ *   covered. If the app shows them because the pointer is at the top edge,
+ *   which brings the bar too, they wait for it; otherwise they show alone.
  *
  * Only taken views are restored (to visible, which they were) when
  * fullscreen ends, when the global goes away, or when they leave the window.
@@ -71,6 +75,9 @@
 
 #define WINDOW_KEY "adw-focus-mode-window"
 #define DISPLAY_KEY "adw-focus-mode-display"
+/* The bar comes from the first 4 pixels; apps such as Text Editor show their
+ * own bars from the first 5 */
+#define TOP_EDGE 8
 #define BEHIND_FADE_US (220 * G_TIME_SPAN_MILLISECOND)
 
 typedef struct {
@@ -80,6 +87,8 @@ typedef struct {
   gboolean taken;
   /* The app drives it during this fullscreen */
   gboolean app_owned;
+  /* The app shows its bars, which wait for the bar to come down */
+  gboolean held;
 } ViewRecord;
 
 typedef struct _DisplayState DisplayState;
@@ -153,16 +162,48 @@ set_reveal (WindowState    *state,
 }
 
 static void
+place_app_bars (WindowState *state,
+                ViewRecord  *record)
+{
+  gboolean reveal = adw_toolbar_view_get_reveal_top_bars (record->view);
+
+  if (state->bar_revealed || !reveal)
+    record->held = FALSE;
+
+  adw_toolbar_view_set_focus_overlay (record->view,
+                                      state->bar_revealed || record->held ?
+                                        state->overlay_offset : -1,
+                                      state->bar_revealed && reveal);
+}
+
+static gboolean
+pointer_at_top_edge (AdwToolbarView *view)
+{
+  GtkWidget *widget = GTK_WIDGET (view);
+  GtkNative *native = gtk_widget_get_native (widget);
+  GdkSurface *surface = native ? gtk_native_get_surface (native) : NULL;
+  GdkSeat *seat = gdk_display_get_default_seat (gtk_widget_get_display (widget));
+  GdkDevice *pointer = seat ? gdk_seat_get_pointer (seat) : NULL;
+  double x, y;
+
+  return surface && pointer &&
+         gdk_surface_get_device_position (surface, pointer, &x, &y, NULL) &&
+         y < TOP_EDGE;
+}
+
+static void
 release_view (WindowState *state,
               ViewRecord  *record)
 {
-  if (record->taken && !record->app_owned) {
-    adw_toolbar_view_set_focus_overlay (record->view, -1);
+  if (record->taken || record->app_owned)
+    adw_toolbar_view_set_focus_overlay (record->view, -1, FALSE);
+
+  if (record->taken)
     set_reveal (state, record->view, TRUE);
-  }
 
   record->taken = FALSE;
   record->app_owned = FALSE;
+  record->held = FALSE;
 }
 
 static void
@@ -181,8 +222,15 @@ apply (WindowState *state)
       continue;
     }
 
-    if (record->app_owned)
+    if (record->app_owned) {
+      /* They leave with the bar, even if the app still shows them */
+      if (!state->bar_revealed &&
+          adw_toolbar_view_get_focus_overlay (record->view) >= 0)
+        record->held = TRUE;
+
+      place_app_bars (state, record);
       continue;
+    }
 
     if (!record->taken) {
       if (!view_is_eligible (state, record->view))
@@ -190,14 +238,15 @@ apply (WindowState *state)
 
       if (!adw_toolbar_view_get_reveal_top_bars (record->view)) {
         record->app_owned = TRUE;
+        place_app_bars (state, record);
         continue;
       }
 
       record->taken = TRUE;
     }
 
-    /* The offset first, so the bars come in at their place */
-    adw_toolbar_view_set_focus_overlay (record->view, state->overlay_offset);
+    adw_toolbar_view_set_focus_overlay (record->view, state->overlay_offset,
+                                        state->bar_revealed);
     set_reveal (state, record->view, state->bar_revealed);
   }
 }
@@ -255,12 +304,14 @@ notify_reveal_top_bars_cb (AdwToolbarView *view,
 
   record = find_record (state, view, NULL);
 
+  if (!record || !(record->taken || record->app_owned))
+    return;
+
   /* Not our change: the app drives this view now */
-  if (record && record->taken) {
-    adw_toolbar_view_set_focus_overlay (view, -1);
-    record->taken = FALSE;
-    record->app_owned = TRUE;
-  }
+  record->taken = FALSE;
+  record->app_owned = TRUE;
+  record->held = pointer_at_top_edge (view);
+  place_app_bars (state, record);
 }
 
 #ifdef HAVE_LIMITLESS_FOCUS

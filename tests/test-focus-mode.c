@@ -267,7 +267,7 @@ test_no_overlay (Fixture       *fixture,
   g_assert_cmpint (adw_toolbar_view_get_focus_overlay (fixture->view), ==, -1);
 }
 
-/* An app taking a view over gets it back without the overlay */
+/* An app taking a view over keeps its bars below the bar only while it's down */
 static void
 test_overlay_app_takes_over (Fixture       *fixture,
                              gconstpointer  data)
@@ -281,6 +281,19 @@ test_overlay_app_takes_over (Fixture       *fixture,
   g_assert_cmpint (adw_toolbar_view_get_focus_overlay (fixture->view), ==, -1);
 
   set_state (fixture, TRUE, TRUE, TRUE);
+  g_assert_cmpint (adw_toolbar_view_get_focus_overlay (fixture->view), ==, 28);
+
+  /* They leave with the bar, though the app still shows them */
+  set_state (fixture, TRUE, TRUE, FALSE);
+  g_assert_true (revealed (fixture->view));
+  g_assert_cmpint (adw_toolbar_view_get_focus_overlay (fixture->view), ==, 28);
+  g_assert_cmpint (adw_toolbar_view_get_top_bar_height (fixture->view), ==, 0);
+
+  adw_toolbar_view_set_reveal_top_bars (fixture->view, FALSE);
+  g_assert_cmpint (adw_toolbar_view_get_focus_overlay (fixture->view), ==, -1);
+
+  set_state (fixture, TRUE, FALSE, FALSE);
+  g_assert_false (revealed (fixture->view));
   g_assert_cmpint (adw_toolbar_view_get_focus_overlay (fixture->view), ==, -1);
 }
 

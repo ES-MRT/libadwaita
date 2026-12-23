@@ -11,7 +11,10 @@
 
 #include "adw-focus-mode-private.h"
 #include "adw-gtkbuilder-utils-private.h"
+#include "adw-spring-animation.h"
 #include "adw-widget-utils-private.h"
+
+#include <math.h>
 
 /**
  * AdwToolbarView:
@@ -192,7 +195,19 @@ struct _AdwToolbarView
   /* MalaysiaDreams focus mode (adw-focus-mode.c): the top bars go over the
    * content, this far from the top edge; -1 when off */
   int focus_overlay;
+  /* Whether they are down, and how far on their way: 0 above the top edge,
+   * 1 at their place */
+  gboolean focus_shown;
+  double focus_progress;
+  AdwAnimation *focus_animation;
+
+  gboolean reveal_top_bars;
 };
+
+/* The menu bar's spring in Malaysia's compositor (fullscreen-bar in
+ * ctdesign), so both come down together: critically damped, 39 rad/s */
+#define FOCUS_STIFFNESS (39.0 * 39.0)
+#define FOCUS_EPSILON 0.005
 
 static inline gboolean
 extends_to_top_edge (AdwToolbarView *self)
@@ -373,7 +388,7 @@ adw_toolbar_view_size_allocate (GtkWidget *widget,
 {
   AdwToolbarView *self = ADW_TOOLBAR_VIEW (widget);
   int top_min, top_nat, bottom_min, bottom_nat, content_min = 0;
-  int top_height, bottom_height;
+  int top_height, bottom_height, top_extent, top_offset;
   int content_height, content_offset;
 
   gtk_widget_measure (self->top_bar, GTK_ORIENTATION_VERTICAL, width,
@@ -407,8 +422,17 @@ adw_toolbar_view_size_allocate (GtkWidget *widget,
   if (!self->extend_content_to_bottom_edge)
     content_height -= bottom_height;
 
-  if (self->top_bar_height != top_height) {
-    self->top_bar_height = top_height;
+  /* Over the content, down to where the bars' lower edge comes to rest:
+   * apps compare the pointer with it */
+  top_extent = top_height;
+  top_offset = 0;
+  if (self->focus_overlay >= 0) {
+    top_extent = self->focus_shown ? self->focus_overlay + top_height : 0;
+    top_offset = (int) round (self->focus_progress * (self->focus_overlay + top_height)) - top_height;
+  }
+
+  if (self->top_bar_height != top_extent) {
+    self->top_bar_height = top_extent;
     g_object_notify_by_pspec (G_OBJECT (self), props[PROP_TOP_BAR_HEIGHT]);
   }
 
@@ -418,8 +442,8 @@ adw_toolbar_view_size_allocate (GtkWidget *widget,
   }
 
   gtk_widget_allocate (self->top_bar, width, top_height, -1,
-                       self->focus_overlay > 0 ?
-                         gsk_transform_translate (NULL, &GRAPHENE_POINT_INIT (0, self->focus_overlay)) :
+                       top_offset != 0 ?
+                         gsk_transform_translate (NULL, &GRAPHENE_POINT_INIT (0, top_offset)) :
                          NULL);
   gtk_widget_allocate (self->bottom_bar, width, bottom_height, -1,
                        gsk_transform_translate (NULL, &GRAPHENE_POINT_INIT (0, height - bottom_height)));
@@ -436,6 +460,7 @@ adw_toolbar_view_dispose (GObject *object)
 {
   AdwToolbarView *self = ADW_TOOLBAR_VIEW (object);
 
+  g_clear_object (&self->focus_animation);
   g_clear_pointer (&self->content, gtk_widget_unparent);
   g_clear_pointer (&self->top_bar, gtk_widget_unparent);
   g_clear_pointer (&self->bottom_bar, gtk_widget_unparent);
@@ -763,6 +788,7 @@ adw_toolbar_view_init (AdwToolbarView *self)
   self->top_bar_style = ADW_TOOLBAR_FLAT;
   self->bottom_bar_style = ADW_TOOLBAR_FLAT;
   self->focus_overlay = -1;
+  self->reveal_top_bars = TRUE;
 
   gtk_widget_set_overflow (GTK_WIDGET (self), GTK_OVERFLOW_HIDDEN);
 
@@ -1168,7 +1194,7 @@ adw_toolbar_view_get_reveal_top_bars (AdwToolbarView *self)
 {
   g_return_val_if_fail (ADW_IS_TOOLBAR_VIEW (self), FALSE);
 
-  return gtk_revealer_get_reveal_child (GTK_REVEALER (self->top_bar));
+  return self->reveal_top_bars;
 }
 
 /**
@@ -1199,7 +1225,11 @@ adw_toolbar_view_set_reveal_top_bars (AdwToolbarView *self,
   if (reveal == adw_toolbar_view_get_reveal_top_bars (self))
     return;
 
-  gtk_revealer_set_reveal_child (GTK_REVEALER (self->top_bar), reveal);
+  self->reveal_top_bars = reveal;
+
+  /* Over the content, the focus mode moves them */
+  if (self->focus_overlay < 0)
+    gtk_revealer_set_reveal_child (GTK_REVEALER (self->top_bar), reveal);
 
   g_object_notify_by_pspec (G_OBJECT (self), props[PROP_REVEAL_TOP_BARS]);
 }
@@ -1425,31 +1455,107 @@ adw_toolbar_view_has_top_bars (AdwToolbarView *self)
   return FALSE;
 }
 
+static void
+set_focus_progress (double          progress,
+                    AdwToolbarView *self)
+{
+  self->focus_progress = progress;
+
+  gtk_widget_set_child_visible (self->top_bar, progress > 0);
+  gtk_widget_queue_allocate (GTK_WIDGET (self));
+}
+
+static void
+animate_focus (AdwToolbarView *self)
+{
+  AdwSpringAnimation *spring;
+  double velocity;
+
+  if (!self->focus_animation) {
+    AdwAnimationTarget *target =
+      adw_callback_animation_target_new ((AdwAnimationTargetFunc) set_focus_progress,
+                                         self, NULL);
+
+    self->focus_animation =
+      adw_spring_animation_new (GTK_WIDGET (self), 0, 1,
+                                adw_spring_params_new (1, 1, FOCUS_STIFFNESS),
+                                target);
+    adw_spring_animation_set_epsilon (ADW_SPRING_ANIMATION (self->focus_animation),
+                                      FOCUS_EPSILON);
+  }
+
+  spring = ADW_SPRING_ANIMATION (self->focus_animation);
+  velocity = adw_animation_get_state (self->focus_animation) == ADW_ANIMATION_PLAYING ?
+               adw_spring_animation_get_velocity (spring) : 0;
+
+  adw_spring_animation_set_value_from (spring, self->focus_progress);
+  adw_spring_animation_set_value_to (spring, self->focus_shown ? 1 : 0);
+  adw_spring_animation_set_initial_velocity (spring, velocity);
+  adw_animation_play (self->focus_animation);
+}
+
 /*
  * Focus mode with an overlaid titlebar (adw-focus-mode.c): with @offset >= 0
  * the content takes the whole height, as with extend-content-to-top-edge,
- * and the top bars go over it, @offset pixels from the top edge, with an
- * opaque background. -1 turns it off. Public properties don't change.
+ * and the top bars go over it with an opaque background. @shown slides them
+ * down from above the top edge to @offset pixels below it, or back; they no
+ * longer follow reveal-top-bars. -1 turns it off. Of the public properties
+ * only top-bar-height changes: it counts @offset while the bars are shown.
  */
 void
 adw_toolbar_view_set_focus_overlay (AdwToolbarView *self,
-                                    int             offset)
+                                    int             offset,
+                                    gboolean        shown)
 {
+  GtkRevealer *revealer;
+  gboolean was_over, over;
+
   g_return_if_fail (ADW_IS_TOOLBAR_VIEW (self));
 
   offset = MAX (offset, -1);
+  shown = !!shown;
+  over = offset >= 0;
+  was_over = self->focus_overlay >= 0;
 
-  if (self->focus_overlay == offset)
+  if (self->focus_overlay == offset && (!over || self->focus_shown == shown))
     return;
 
+  revealer = GTK_REVEALER (self->top_bar);
   self->focus_overlay = offset;
 
-  if (self->top_bar_style == ADW_TOOLBAR_FLAT) {
-    if (offset >= 0)
-      gtk_widget_add_css_class (self->top_bar, "raised");
-    else
-      gtk_widget_remove_css_class (self->top_bar, "raised");
+  if (over != was_over) {
+    if (self->top_bar_style == ADW_TOOLBAR_FLAT) {
+      if (over)
+        gtk_widget_add_css_class (self->top_bar, "raised");
+      else
+        gtk_widget_remove_css_class (self->top_bar, "raised");
+    }
+
+    /* The bars keep the place they have on the way in and out */
+    gtk_revealer_set_transition_type (revealer, GTK_REVEALER_TRANSITION_TYPE_NONE);
+
+    if (over) {
+      int height = self->top_bar_height;
+
+      gtk_revealer_set_reveal_child (revealer, TRUE);
+      set_focus_progress (height > 0 ? (double) height / (offset + height) : 0, self);
+    } else {
+      gboolean visible = self->focus_progress > 0;
+
+      if (self->focus_animation)
+        adw_animation_pause (self->focus_animation);
+
+      gtk_widget_set_child_visible (self->top_bar, TRUE);
+      gtk_revealer_set_reveal_child (revealer, visible);
+      gtk_revealer_set_transition_type (revealer, GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
+      gtk_revealer_set_reveal_child (revealer, self->reveal_top_bars);
+    }
   }
+
+  self->focus_shown = shown;
+
+  if (over)
+    animate_focus (self);
 
   gtk_widget_queue_resize (GTK_WIDGET (self));
 }
