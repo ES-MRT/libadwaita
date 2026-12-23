@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="limitless_focus_manager_v1" version="8">
+  <interface name="limitless_focus_manager_v1" version="9">
     <description summary="focus mode notices for applications">
       Malaysia focus mode (ADR 0051): a maximized window gets a space of
       its own and the xdg fullscreen state. In that space, the pointer at the
@@ -55,6 +55,9 @@
 
       From version 8 a client that called set_overlay reports where its
       titlebar is, so the bar and the titlebar move as one piece.
+
+      From version 9 a client that draws its own close button lets the
+      compositor decide whether the app keeps running without its window.
     </description>
 
     <request name="destroy" type="destructor">
@@ -73,7 +76,7 @@
     </request>
   </interface>
 
-  <interface name="limitless_focus_surface_v1" version="8">
+  <interface name="limitless_focus_surface_v1" version="9">
     <description summary="focus mode notices for one toplevel or popup"/>
 
     <request name="destroy" type="destructor">
@@ -121,6 +124,16 @@
         mode and again for every frame that moves its titlebar.
       </description>
       <arg name="top" type="int"/>
+    </request>
+
+    <request name="close_window" since="9">
+      <description summary="the user pressed the window's close button">
+        Sent instead of closing the window. The compositor decides, as macOS
+        does for the red button: it takes the app's last window off the
+        screen and leaves the app running, or it answers with
+        xdg_toplevel.close and the client closes the window. The compositor
+        brings the window back when the user opens the app again.
+      </description>
     </request>
 
     <event name="bar_height" since="2">

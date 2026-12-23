@@ -561,7 +561,7 @@ registry_global_cb (void               *data,
 
   display->manager =
     wl_registry_bind (registry, name, &limitless_focus_manager_v1_interface,
-                      MIN (version, LIMITLESS_FOCUS_SURFACE_V1_SET_BAR_TOP_SINCE_VERSION));
+                      MIN (version, LIMITLESS_FOCUS_SURFACE_V1_CLOSE_WINDOW_SINCE_VERSION));
   display->manager_name = name;
 
   for (l = display->windows; l; l = l->next)
@@ -825,6 +825,28 @@ adw_focus_mode_place_bar (AdwToolbarView *view,
   if (state)
     send_bar_top (state, top);
 #endif
+}
+
+/*
+ * Called when the close button of @window is pressed. Returns whether the
+ * compositor takes it: with version 9 it either keeps the app running without
+ * the window or sends a normal close request back.
+ */
+gboolean
+adw_focus_mode_close_window (GtkWindow *window)
+{
+#ifdef HAVE_LIMITLESS_FOCUS
+  WindowState *state = g_object_get_data (G_OBJECT (window), WINDOW_KEY);
+
+  if (state && state->notice &&
+      limitless_focus_surface_v1_get_version (state->notice) >=
+      LIMITLESS_FOCUS_SURFACE_V1_CLOSE_WINDOW_SINCE_VERSION) {
+    limitless_focus_surface_v1_close_window (state->notice);
+    return TRUE;
+  }
+#endif
+
+  return FALSE;
 }
 
 void

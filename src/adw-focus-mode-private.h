@@ -20,6 +20,7 @@ void adw_focus_mode_add_view    (AdwToolbarView *view);
 void adw_focus_mode_remove_view (AdwToolbarView *view);
 void adw_focus_mode_place_bar   (AdwToolbarView *view,
                                  int             top);
+gboolean adw_focus_mode_close_window (GtkWindow *window);
 
 /* Tests: act as if the compositor offered the global (@active), the window
  * were fullscreen and the bar were down, then apply at once. */
